@@ -26,12 +26,12 @@ Paste a single video URL and choose MP4 or MP3. Use **Check Info** to see the ti
 - For multiple clips from the same video, enter each range and click **Add Clip**. Select any unwanted ranges and click **Remove**. When the queue is ready, click **Download N Clips** to save each queued range as a separate file in the selected format. Failed ranges stay in the queue for another attempt.
 - For the whole recording, select **Entire video** and click **Download Full Video**. The filename uses the title.
 
-The activity log shows progress and the full saved path. By default, files go into `download` beside the app. Use **Browse** to choose where that folder goes or to select an existing folder named `download`. The app files each download under the local date when it finishes saving. If a filename is already taken, the next download gets a numeric suffix such as `(2)`.
+The activity log shows progress and the full saved path. By default, files go into `Downloads/clipper/youtube/YYYY-MM-DD`. Use **Browse** to choose where the `clipper` folder goes or to select an existing `clipper` or `clipper/youtube` folder. The date defaults to your local date when you start the download. Use **Choose Date…** to select a specific date for the folder, or **Use Today** in the calendar to return to the default. The selected date applies to the whole queue. If a filename is already taken, the next download gets a numeric suffix such as `(2)`.
 
 The app warns if an MP4 has no audio track. If a range produces an empty clip, check the timestamps and try again.
 
 ```text
-download/2026-12-24/Video Title [00-01-15_to_00-01-45].mp4
-download/2026-12-24/Video Title.mp4
+~/Downloads/clipper/youtube/2026-12-24/Video Title [00-01-15_to_00-01-45].mp4
+~/Downloads/clipper/youtube/2026-12-24/Video Title.mp4
 ```
 # clipper

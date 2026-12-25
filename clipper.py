@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
+import calendar
 from datetime import date
-from itertools import count
+from itertools import count, zip_longest
 import json
 import math
 import os
@@ -18,6 +19,20 @@ from urllib.parse import urlsplit
 
 
 SAVED_PREFIX = "Saved file: "
+OUTPUT_SUBFOLDER = Path("clipper", "youtube")
+
+
+def downloads_folder():
+    if shutil.which("xdg-user-dir"):
+        try:
+            folder = Path(subprocess.check_output(
+                ["xdg-user-dir", "DOWNLOAD"], text=True, stderr=subprocess.DEVNULL,
+            ).rstrip("\n"))
+            if folder.is_absolute() and folder != Path.home():
+                return folder
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return Path.home() / "Downloads"
 
 
 def parse_timestamp(value):
@@ -74,13 +89,16 @@ class Clipper:
         self.busy = False
         self.video_info = None
         self.clip_queue = []
+        self.downloads_folder = downloads_folder()
+        self.selected_date = None
 
         self.url = tk.StringVar()
         self.entire_video = tk.BooleanVar()
         self.start = tk.StringVar(value="00:00:00")
         self.end = tk.StringVar()
         self.queue_rows = tk.Variable(value=())
-        self.folder = tk.StringVar(value=str(Path(__file__).resolve().parent))
+        self.folder = tk.StringVar(value=str(self.downloads_folder))
+        self.save_date_label = tk.StringVar(value="Today")
         self.audio_only = tk.BooleanVar()
         self.video_title = tk.StringVar(value="—")
         self.duration = tk.StringVar(value="—")
@@ -147,8 +165,10 @@ class Clipper:
         ttk.Button(frame, text="Browse…", command=self.choose_folder).grid(
             row=6, column=2, padx=(8, 0), pady=(8, 0), sticky="ew"
         )
-        ttk.Label(frame, text="Files are grouped in download/YYYY-MM-DD.").grid(
-            row=7, column=1, columnspan=2, sticky="w", pady=(3, 0)
+        ttk.Label(frame, text="Save date").grid(row=7, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(frame, textvariable=self.save_date_label).grid(row=7, column=1, sticky="w", pady=(8, 0))
+        ttk.Button(frame, text="Choose Date…", command=self.choose_date).grid(
+            row=7, column=2, padx=(8, 0), pady=(8, 0), sticky="ew"
         )
         ttk.Label(frame, text="Format").grid(row=8, column=0, sticky="w", pady=(8, 0))
         formats = ttk.Frame(frame)
@@ -236,6 +256,65 @@ class Clipper:
         if folder:
             self.folder.set(folder)
 
+    def choose_date(self):
+        today = date.today()
+        month = (self.selected_date or today).replace(day=1)
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Choose save date")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=10)
+        frame.grid()
+
+        def select(value):
+            self.selected_date = value
+            self.save_date_label.set(value.isoformat() if value else "Today")
+            dialog.destroy()
+
+        def move_month(offset):
+            nonlocal month
+            year, index = divmod(month.year * 12 + month.month - 1 + offset, 12)
+            month = date(year, index + 1, 1)
+            render_month()
+
+        previous = ttk.Button(frame, text="‹", width=3, command=lambda: move_month(-1))
+        previous.grid(row=0, column=0)
+        heading = ttk.Label(frame, anchor="center")
+        heading.grid(row=0, column=1, columnspan=5, sticky="ew")
+        following = ttk.Button(frame, text="›", width=3, command=lambda: move_month(1))
+        following.grid(row=0, column=6)
+        for column, name in enumerate(calendar.day_abbr):
+            ttk.Label(frame, text=name, anchor="center").grid(row=1, column=column, sticky="ew")
+
+        day_buttons = []
+        for row in range(2, 8):
+            for column in range(7):
+                button = ttk.Button(frame, width=4)
+                button.grid(row=row, column=column)
+                day_buttons.append(button)
+
+        def render_month():
+            heading.configure(text=month.strftime("%B %Y"))
+            previous.state(["disabled" if month == date.min else "!disabled"])
+            following.state(["disabled" if month == date.max.replace(day=1) else "!disabled"])
+            month_days = calendar.Calendar().itermonthdays(month.year, month.month)
+            for button, day in zip_longest(day_buttons, month_days, fillvalue=0):
+                if day:
+                    value = month.replace(day=day)
+                    button.configure(text=str(day), command=lambda value=value: select(value), takefocus=True)
+                    button.state(["!disabled"])
+                else:
+                    button.configure(text="", command="", takefocus=False)
+                    button.state(["disabled"])
+
+        today_button = ttk.Button(frame, text="Use Today", command=lambda: select(None))
+        today_button.grid(row=8, column=0, columnspan=7, pady=(8, 0))
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        render_month()
+        dialog.wait_visibility()
+        dialog.grab_set()
+        today_button.focus_set()
+
     def validated_url(self):
         url = self.url.get().strip()
         parts = urlsplit(url)
@@ -263,7 +342,7 @@ class Clipper:
                     clip_range = self.entered_clip_range()
             folder_text = self.folder.get()
             folder = Path(folder_text).expanduser().absolute()
-            if not folder_text.strip() or not folder.is_dir():
+            if not folder_text.strip() or (not folder.is_dir() and folder != self.downloads_folder):
                 raise ValueError("Choose an existing output folder.")
             if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
                 raise ValueError("Install ffmpeg and ffprobe and make sure they are on your PATH.")
@@ -272,7 +351,14 @@ class Clipper:
             return
         save = self.save_batch if queued_ranges else self.save_media
         ranges = queued_ranges or clip_range
-        self.start_job("Preparing download…", save, url, ranges, folder, self.audio_only.get(), self.video_info)
+        if folder.parts[-2:] == OUTPUT_SUBFOLDER.parts:
+            download_folder = folder
+        elif folder.name == OUTPUT_SUBFOLDER.parts[0]:
+            download_folder = folder / OUTPUT_SUBFOLDER.name
+        else:
+            download_folder = folder / OUTPUT_SUBFOLDER
+        dated_folder = download_folder / (self.selected_date or date.today()).isoformat()
+        self.start_job("Preparing download…", save, url, ranges, dated_folder, self.audio_only.get(), self.video_info)
 
     def start_job(self, status, job, *args):
         if not shutil.which("yt-dlp"):
@@ -375,7 +461,7 @@ class Clipper:
             raise ValueError("Use a recorded video instead of a live stream.")
         return video_info
 
-    def save_batch(self, url, ranges, folder, audio_only, video_info):
+    def save_batch(self, url, ranges, dated_folder, audio_only, video_info):
         video_info = self.recorded_video_info(url, video_info)
         saved = 0
         for index, clip_range in enumerate(ranges, start=1):
@@ -384,7 +470,7 @@ class Clipper:
             label = f"clip {index} of {len(ranges)}"
             self.events.put(("log", f"\n{label.capitalize()} ({format_range(clip_range)})\n"))
             try:
-                self.save_media(url, clip_range, folder, audio_only, video_info, label)
+                self.save_media(url, clip_range, dated_folder, audio_only, video_info, label)
             except (OSError, ValueError, RuntimeError) as error:
                 self.events.put(("log", f"Error saving {label}: {error}\n"))
             else:
@@ -393,7 +479,7 @@ class Clipper:
         noun = "clip" if len(ranges) == 1 else "clips"
         return f"Saved {saved} of {len(ranges)} queued {noun}"
 
-    def save_media(self, url, clip_range, folder, audio_only, video_info, progress_label=None):
+    def save_media(self, url, clip_range, dated_folder, audio_only, video_info, progress_label=None):
         _, _, duration, _ = self.recorded_video_info(url, video_info)
         media = "audio" if audio_only else "video"
         if clip_range is not None:
@@ -401,8 +487,8 @@ class Clipper:
             start, end = clip_range
             if duration is not None and (start >= duration or end > math.ceil(duration)):
                 raise ValueError(f"Choose a range within the video duration ({format_timestamp(duration)}).")
-        download_folder = folder if folder.name == "download" else folder / "download"
-        download_folder.mkdir(exist_ok=True)
+        download_folder = dated_folder.parent
+        download_folder.mkdir(parents=True, exist_ok=True)
         label = progress_label or media
         self.events.put(("status", f"Downloading {label}…"))
         with TemporaryDirectory(prefix=".clipper-", dir=download_folder) as staging:
@@ -412,7 +498,6 @@ class Clipper:
                 raise RuntimeError("yt-dlp did not report an output file.")
             self.events.put(("status", f"Checking {label}…"))
             stream_types = self.inspect_media(source, audio_only)
-            dated_folder = download_folder / date.today().isoformat()
             dated_folder.mkdir(exist_ok=True)
             for copy_number in count(1):
                 suffix = "" if copy_number == 1 else f" ({copy_number})"
